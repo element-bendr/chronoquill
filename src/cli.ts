@@ -2,7 +2,9 @@ import { Command } from 'commander';
 import cron, { type ScheduledTask } from 'node-cron';
 import { createRuntime } from './cli/runtime';
 
-const withRuntime = async (work: (runtime: ReturnType<typeof createRuntime>) => Promise<void> | void): Promise<void> => {
+const withRuntime = async (
+  work: (runtime: ReturnType<typeof createRuntime>) => Promise<void> | void
+): Promise<void> => {
   const runtime = createRuntime();
   try {
     await work(runtime);
@@ -14,7 +16,10 @@ const withRuntime = async (work: (runtime: ReturnType<typeof createRuntime>) => 
 
 const run = async (): Promise<void> => {
   const program = new Command();
-  program.name('chronoquill').description('Deterministic local-first quote scheduler and publisher').version('1.0.0');
+  program
+    .name('chronoquill')
+    .description('Deterministic local-first quote scheduler and publisher')
+    .version('1.0.0');
 
   program
     .command('bootstrap')
@@ -52,7 +57,10 @@ const run = async (): Promise<void> => {
         await rt.publisher.connect();
         const routes = rt.repos.getEnabledRoutes();
         for (const route of routes) {
-          await rt.publisher.sendRoute(route, { dryRun: false, catchup: false });
+          await rt.publisher.sendRoute(route, {
+            dryRun: false,
+            catchup: false
+          });
         }
       });
     });
@@ -108,8 +116,11 @@ const run = async (): Promise<void> => {
         }
 
         for (const row of rows) {
-          const preview = row.text.length > 120 ? `${row.text.slice(0, 117)}...` : row.text;
-          console.log(`${row.id}\t${row.author}\t${row.confidence.toFixed(2)}\t${preview}`);
+          const preview =
+            row.text.length > 120 ? `${row.text.slice(0, 117)}...` : row.text;
+          console.log(
+            `${row.id}\t${row.author}\t${row.confidence.toFixed(2)}\t${preview}`
+          );
         }
       });
     });
@@ -146,7 +157,10 @@ const run = async (): Promise<void> => {
         const limit = Number(options.limit);
         const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 1000;
         const result = rt.csvExport.exportSendHistory(options.out, safeLimit);
-        rt.logger.info({ path: result.path, count: result.count }, 'csv_export_send_history_complete');
+        rt.logger.info(
+          { path: result.path, count: result.count },
+          'csv_export_send_history_complete'
+        );
       });
     });
 
@@ -160,27 +174,100 @@ const run = async (): Promise<void> => {
         const limit = Number(options.limit);
         const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 1000;
         const result = rt.csvExport.exportReviewQueue(options.out, safeLimit);
-        rt.logger.info({ path: result.path, count: result.count }, 'csv_export_review_queue_complete');
+        rt.logger.info(
+          { path: result.path, count: result.count },
+          'csv_export_review_queue_complete'
+        );
       });
     });
+
+  program
+    .command('unconfirmed-list')
+    .description(
+      'List sends that stopped before their result was known. They are never repeated automatically'
+    )
+    .action(async () => {
+      await withRuntime((rt) => {
+        const rows = rt.repos.listUnconfirmedSends();
+        if (rows.length === 0) {
+          console.log('No unconfirmed sends.');
+          return;
+        }
+        for (const row of rows) {
+          console.log(
+            `${row.route_id}\t${row.local_day}\t${row.state}\t${row.route_name}\t${row.quote_text.slice(0, 80)}`
+          );
+        }
+      });
+    });
+
+  program
+    .command('unconfirmed-resolve')
+    .description('Settle an unconfirmed send after checking the WhatsApp chat')
+    .argument('<routeId>', 'Route id from unconfirmed-list')
+    .argument('<day>', 'Day from unconfirmed-list (YYYY-MM-DD)')
+    .option('--sent', 'The message is in the chat')
+    .option(
+      '--not-sent',
+      'The message is not in the chat, so it may be sent again'
+    )
+    .action(
+      async (
+        routeId: string,
+        day: string,
+        options: { sent?: boolean; notSent?: boolean }
+      ) => {
+        if (Boolean(options.sent) === Boolean(options.notSent)) {
+          throw new Error('choose_exactly_one: --sent or --not-sent');
+        }
+        await withRuntime((rt) => {
+          if (options.sent) {
+            rt.repos.confirmSend({
+              routeId,
+              localDay: day,
+              retryCount: 0,
+              wasCatchup: false
+            });
+          } else if (!rt.repos.releaseSendClaim(routeId, day)) {
+            throw new Error(`no_open_send_claim:${routeId}:${day}`);
+          }
+          rt.repos.appendAppEvent('send_unconfirmed_resolved', 'info', {
+            routeId,
+            localDay: day,
+            sent: Boolean(options.sent)
+          });
+          rt.logger.info(
+            { routeId, localDay: day, sent: Boolean(options.sent) },
+            'send_unconfirmed_resolved'
+          );
+        });
+      }
+    );
 
   program
     .command('inbound-list')
     .description('List recently captured inbound WhatsApp messages')
     .option('-l, --limit <number>', 'Max inbound messages to show', '50')
-    .option('-c, --chat <id>', 'Filter by exact chat id (for example: 12345-678@g.us)')
+    .option(
+      '-c, --chat <id>',
+      'Filter by exact chat id (for example: 12345-678@g.us)'
+    )
     .action(async (options: { limit: string; chat?: string }) => {
       await withRuntime((rt) => {
         const limit = Number(options.limit);
         const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 50;
-        const rows = rt.repos.listRecentInboundMessages(safeLimit, options.chat);
+        const rows = rt.repos.listRecentInboundMessages(
+          safeLimit,
+          options.chat
+        );
         if (rows.length === 0) {
           console.log('No inbound messages found.');
           return;
         }
 
         for (const row of rows) {
-          const preview = row.text.length > 120 ? `${row.text.slice(0, 117)}...` : row.text;
+          const preview =
+            row.text.length > 120 ? `${row.text.slice(0, 117)}...` : row.text;
           console.log(
             `${row.received_at}\t${row.chat_id}\t${row.sender_id}\t${row.message_type}\t${row.from_me}\t${preview}`
           );
@@ -201,7 +288,9 @@ const run = async (): Promise<void> => {
 
   program
     .command('restore-db')
-    .description('Restore database from a backup file (creates a safety backup first)')
+    .description(
+      'Restore database from a backup file (creates a safety backup first)'
+    )
     .argument('<backupPath>', 'Path to backup .db file')
     .option('--yes', 'Confirm restore action', false)
     .action(async (backupPath: string, options: { yes?: boolean }) => {
@@ -211,7 +300,10 @@ const run = async (): Promise<void> => {
       await withRuntime((rt) => {
         const result = rt.dbBackup.restoreFrom(backupPath);
         rt.logger.warn(
-          { restoredTo: result.restoredTo, safetyBackupPath: result.safetyBackupPath },
+          {
+            restoredTo: result.restoredTo,
+            safetyBackupPath: result.safetyBackupPath
+          },
           'db_restore_complete'
         );
       });
@@ -219,7 +311,9 @@ const run = async (): Promise<void> => {
 
   program
     .command('run-service')
-    .description('Start long-lived scheduler service with boot catch-up and health check')
+    .description(
+      'Start long-lived scheduler service with boot catch-up and health check'
+    )
     .action(async () => {
       await withRuntime(async (rt) => {
         const serviceJobs: ScheduledTask[] = [];
@@ -236,7 +330,10 @@ const run = async (): Promise<void> => {
                 await rt.sourceSync.syncAllSources();
               } catch (error) {
                 rt.logger.error(
-                  { error: error instanceof Error ? error.message : String(error) },
+                  {
+                    error:
+                      error instanceof Error ? error.message : String(error)
+                  },
                   'scheduled_source_sync_failed'
                 );
               }
@@ -244,7 +341,10 @@ const run = async (): Promise<void> => {
             { timezone: rt.config.TIMEZONE }
           );
           serviceJobs.push(sourceSyncJob);
-          rt.logger.info({ cron: rt.config.SOURCE_SYNC_SCHEDULE }, 'scheduler_source_sync_registered');
+          rt.logger.info(
+            { cron: rt.config.SOURCE_SYNC_SCHEDULE },
+            'scheduler_source_sync_registered'
+          );
         }
 
         rt.logger.info('service_started');

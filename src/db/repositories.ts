@@ -1,7 +1,13 @@
 import { makeId } from '../utils/id';
 import { isoNow } from '../utils/time';
 import type { Db } from './database';
-import type { Quote, QuoteState, Route, SendStatus, Source } from '../types/domain';
+import type {
+  Quote,
+  QuoteState,
+  Route,
+  SendStatus,
+  Source
+} from '../types/domain';
 
 export interface SendEventExportRow {
   id: string;
@@ -45,15 +51,30 @@ export interface InboundMessageRow {
   created_at: string;
 }
 
+export interface SendClaim {
+  route_id: string;
+  local_day: string;
+  quote_id: string;
+  target_resolved_id: string;
+  message_id: string;
+  state: 'sending' | 'unconfirmed' | 'sent';
+  claimed_at: string;
+  updated_at: string;
+}
+
 export class Repositories {
   public constructor(private readonly db: Db) {}
 
   getEnabledSources(): Source[] {
-    return this.db.conn.prepare('SELECT * FROM sources WHERE enabled = 1 ORDER BY priority ASC').all() as Source[];
+    return this.db.conn
+      .prepare('SELECT * FROM sources WHERE enabled = 1 ORDER BY priority ASC')
+      .all() as Source[];
   }
 
   getEnabledRoutes(): Route[] {
-    return this.db.conn.prepare('SELECT * FROM routes WHERE enabled = 1 ORDER BY name ASC').all() as Route[];
+    return this.db.conn
+      .prepare('SELECT * FROM routes WHERE enabled = 1 ORDER BY name ASC')
+      .all() as Route[];
   }
 
   insertSourceRun(row: {
@@ -85,10 +106,19 @@ export class Repositories {
     return id;
   }
 
-  completeSourceRun(id: string, status: 'success' | 'failed', notes?: string): void {
+  completeSourceRun(
+    id: string,
+    status: 'success' | 'failed',
+    notes?: string,
+    rawHash?: string
+  ): void {
     this.db.conn
-      .prepare('UPDATE source_runs SET run_finished_at = ?, status = ?, notes = COALESCE(?, notes) WHERE id = ?')
-      .run(isoNow(), status, notes ?? null, id);
+      .prepare(
+        `UPDATE source_runs
+         SET run_finished_at = ?, status = ?, notes = COALESCE(?, notes), raw_hash = COALESCE(?, raw_hash)
+         WHERE id = ?`
+      )
+      .run(isoNow(), status, notes ?? null, rawHash ?? null, id);
   }
 
   insertQuote(row: {
@@ -125,7 +155,11 @@ export class Repositories {
       });
   }
 
-  upsertQuoteAlias(quoteId: string, aliasText: string, aliasHash: string): void {
+  upsertQuoteAlias(
+    quoteId: string,
+    aliasText: string,
+    aliasHash: string
+  ): void {
     this.db.conn
       .prepare(
         `INSERT INTO quote_aliases (id, quote_id, alias_text, alias_hash, created_at)
@@ -136,25 +170,44 @@ export class Repositories {
   }
 
   updateQuoteState(quoteId: string, state: QuoteState): void {
-    this.db.conn.prepare('UPDATE quotes SET state = ?, last_reviewed_at = ? WHERE id = ?').run(state, isoNow(), quoteId);
+    this.db.conn
+      .prepare('UPDATE quotes SET state = ?, last_reviewed_at = ? WHERE id = ?')
+      .run(state, isoNow(), quoteId);
   }
 
-  updateQuoteCurationMetadata(quoteId: string, row: { confidence: number; themes: string[]; tone: string }): void {
+  updateQuoteCurationMetadata(
+    quoteId: string,
+    row: { confidence: number; themes: string[]; tone: string }
+  ): void {
     this.db.conn
-      .prepare('UPDATE quotes SET confidence = ?, theme_json = ?, tone = ?, last_reviewed_at = ? WHERE id = ?')
-      .run(row.confidence, JSON.stringify(row.themes), row.tone, isoNow(), quoteId);
+      .prepare(
+        'UPDATE quotes SET confidence = ?, theme_json = ?, tone = ?, last_reviewed_at = ? WHERE id = ?'
+      )
+      .run(
+        row.confidence,
+        JSON.stringify(row.themes),
+        row.tone,
+        isoNow(),
+        quoteId
+      );
   }
 
   findQuoteByHash(hash: string): Quote | undefined {
-    return this.db.conn.prepare('SELECT * FROM quotes WHERE quote_hash = ? LIMIT 1').get(hash) as Quote | undefined;
+    return this.db.conn
+      .prepare('SELECT * FROM quotes WHERE quote_hash = ? LIMIT 1')
+      .get(hash) as Quote | undefined;
   }
 
   findApprovedQuotes(): Quote[] {
-    return this.db.conn.prepare("SELECT * FROM quotes WHERE state = 'approved'").all() as Quote[];
+    return this.db.conn
+      .prepare("SELECT * FROM quotes WHERE state = 'approved'")
+      .all() as Quote[];
   }
 
   findQuoteById(id: string): Quote | undefined {
-    return this.db.conn.prepare('SELECT * FROM quotes WHERE id = ? LIMIT 1').get(id) as Quote | undefined;
+    return this.db.conn
+      .prepare('SELECT * FROM quotes WHERE id = ? LIMIT 1')
+      .get(id) as Quote | undefined;
   }
 
   hasRouteSuccessForDay(routeId: string, localDay: string): boolean {
@@ -176,17 +229,24 @@ export class Repositories {
     return row?.found === 1;
   }
 
-  quoteSentToTargetWithinCooldown(quoteId: string, targetResolvedId: string, sinceIso: string): boolean {
+  quoteSentToTargetWithinCooldown(
+    quoteId: string,
+    targetResolvedId: string,
+    sinceIso: string
+  ): boolean {
     const row = this.db.conn
       .prepare(
         "SELECT 1 AS found FROM send_events WHERE quote_id = ? AND target_resolved_id = ? AND status = 'success' AND attempted_at >= ? LIMIT 1"
       )
-      .get(quoteId, targetResolvedId, sinceIso) as { found?: number } | undefined;
+      .get(quoteId, targetResolvedId, sinceIso) as
+      { found?: number } | undefined;
     return row?.found === 1;
   }
 
   markQuoteSent(quoteId: string): void {
-    this.db.conn.prepare('UPDATE quotes SET last_sent_at = ? WHERE id = ?').run(isoNow(), quoteId);
+    this.db.conn
+      .prepare('UPDATE quotes SET last_sent_at = ? WHERE id = ?')
+      .run(isoNow(), quoteId);
   }
 
   insertSendEvent(row: {
@@ -222,7 +282,113 @@ export class Repositories {
       });
   }
 
-  upsertDeferredRouteRun(routeId: string, localDay: string, nextAttemptAt: string, reason: string): void {
+  /** Reserves the day for one send. Returns false when it is already taken, also by another process. */
+  claimSend(row: {
+    routeId: string;
+    localDay: string;
+    quoteId: string;
+    targetResolvedId: string;
+    messageId: string;
+  }): boolean {
+    const now = isoNow();
+    const result = this.db.conn
+      .prepare(
+        `INSERT INTO send_claims
+        (route_id, local_day, quote_id, target_resolved_id, message_id, state, claimed_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'sending', ?, ?)
+        ON CONFLICT(route_id, local_day) DO NOTHING`
+      )
+      .run(
+        row.routeId,
+        row.localDay,
+        row.quoteId,
+        row.targetResolvedId,
+        row.messageId,
+        now,
+        now
+      );
+    return result.changes === 1;
+  }
+
+  getSendClaim(routeId: string, localDay: string): SendClaim | undefined {
+    return this.db.conn
+      .prepare('SELECT * FROM send_claims WHERE route_id = ? AND local_day = ?')
+      .get(routeId, localDay) as SendClaim | undefined;
+  }
+
+  /** Gives the day back. Only for a message that certainly was not sent. */
+  releaseSendClaim(routeId: string, localDay: string): boolean {
+    return (
+      this.db.conn
+        .prepare(
+          "DELETE FROM send_claims WHERE route_id = ? AND local_day = ? AND state <> 'sent'"
+        )
+        .run(routeId, localDay).changes === 1
+    );
+  }
+
+  markSendUnconfirmed(routeId: string, localDay: string): void {
+    this.db.conn
+      .prepare(
+        "UPDATE send_claims SET state = 'unconfirmed', updated_at = ? WHERE route_id = ? AND local_day = ? AND state = 'sending'"
+      )
+      .run(isoNow(), routeId, localDay);
+  }
+
+  listUnconfirmedSends(): (SendClaim & {
+    route_name: string;
+    quote_text: string;
+  })[] {
+    return this.db.conn
+      .prepare(
+        `SELECT c.*, r.name AS route_name, q.text AS quote_text
+         FROM send_claims c
+         JOIN routes r ON r.id = c.route_id
+         JOIN quotes q ON q.id = c.quote_id
+         WHERE c.state <> 'sent'
+         ORDER BY c.claimed_at ASC`
+      )
+      .all() as (SendClaim & { route_name: string; quote_text: string })[];
+  }
+
+  /** Records a claimed message as sent: claim, history, quote and deferred run change together or not at all. */
+  confirmSend(row: {
+    routeId: string;
+    localDay: string;
+    retryCount: number;
+    wasCatchup: boolean;
+  }): void {
+    this.db.conn.transaction(() => {
+      const claim = this.getSendClaim(row.routeId, row.localDay);
+      if (!claim || claim.state === 'sent') {
+        throw new Error(`no_open_send_claim:${row.routeId}:${row.localDay}`);
+      }
+      this.insertSendEvent({
+        routeId: row.routeId,
+        quoteId: claim.quote_id,
+        targetResolvedId: claim.target_resolved_id,
+        attemptedAt: claim.claimed_at,
+        localDay: row.localDay,
+        status: 'success',
+        retryCount: row.retryCount,
+        wasCatchup: row.wasCatchup
+      });
+      this.db.conn
+        .prepare(
+          "UPDATE send_claims SET state = 'sent', updated_at = ? WHERE route_id = ? AND local_day = ?"
+        )
+        .run(isoNow(), row.routeId, row.localDay);
+      this.markQuoteSent(claim.quote_id);
+      this.markDeferredRouteRunDone(row.routeId, row.localDay);
+    })();
+  }
+
+  upsertDeferredRouteRun(
+    routeId: string,
+    localDay: string,
+    nextAttemptAt: string,
+    reason: string
+  ): void {
     const now = isoNow();
     this.db.conn
       .prepare(
@@ -256,19 +422,26 @@ export class Repositories {
       .all(nowIso) as DeferredRouteRun[];
   }
 
+  /** Closes earlier days too, so a leftover row cannot trigger a send at the next midnight. */
   markDeferredRouteRunDone(routeId: string, localDay: string): void {
     this.db.conn
       .prepare(
         `UPDATE deferred_route_runs
          SET status = 'done', updated_at = ?
-         WHERE route_id = ? AND local_day = ? AND status = 'pending'`
+         WHERE route_id = ? AND local_day <= ? AND status = 'pending'`
       )
       .run(isoNow(), routeId, localDay);
   }
 
-  appendAppEvent(eventType: string, severity: 'debug' | 'info' | 'warn' | 'error', payload: unknown): void {
+  appendAppEvent(
+    eventType: string,
+    severity: 'debug' | 'info' | 'warn' | 'error',
+    payload: unknown
+  ): void {
     this.db.conn
-      .prepare('INSERT INTO app_events (id, event_type, event_time, severity, payload_json) VALUES (?, ?, ?, ?, ?)')
+      .prepare(
+        'INSERT INTO app_events (id, event_type, event_time, severity, payload_json) VALUES (?, ?, ?, ?, ?)'
+      )
       .run(makeId(), eventType, isoNow(), severity, JSON.stringify(payload));
   }
 
@@ -306,7 +479,8 @@ export class Repositories {
   }
 
   listRecentInboundMessages(limit = 100, chatId?: string): InboundMessageRow[] {
-    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
+    const safeLimit =
+      Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
     if (chatId) {
       return this.db.conn
         .prepare(
@@ -329,13 +503,17 @@ export class Repositories {
 
   pendingCurationQuotes(): Quote[] {
     return this.db.conn
-      .prepare("SELECT * FROM quotes WHERE state IN ('candidate', 'review') ORDER BY first_seen_at ASC")
+      .prepare(
+        "SELECT * FROM quotes WHERE state IN ('candidate', 'review') ORDER BY first_seen_at ASC"
+      )
       .all() as Quote[];
   }
 
   listReviewQueue(limit = 100): Quote[] {
     return this.db.conn
-      .prepare("SELECT * FROM quotes WHERE state = 'review' ORDER BY first_seen_at ASC LIMIT ?")
+      .prepare(
+        "SELECT * FROM quotes WHERE state = 'review' ORDER BY first_seen_at ASC LIMIT ?"
+      )
       .all(limit) as Quote[];
   }
 
@@ -366,27 +544,39 @@ export class Repositories {
       .all(limit) as SendEventExportRow[];
   }
 
-  updateQuoteIndexed(quoteId: string, normalizedText: string, quoteHash: string): void {
+  updateQuoteIndexed(
+    quoteId: string,
+    normalizedText: string,
+    quoteHash: string
+  ): void {
     this.db.conn
-      .prepare('UPDATE quotes SET normalized_text = ?, quote_hash = ?, last_reviewed_at = ? WHERE id = ?')
+      .prepare(
+        'UPDATE quotes SET normalized_text = ?, quote_hash = ?, last_reviewed_at = ? WHERE id = ?'
+      )
       .run(normalizedText, quoteHash, isoNow(), quoteId);
   }
 
   dbIntegrityOk(): boolean {
-    const row = this.db.conn.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    const row = this.db.conn.prepare('PRAGMA integrity_check').get() as {
+      integrity_check: string;
+    };
     return row.integrity_check === 'ok';
   }
 
   latestSourceRunAt(): string | null {
     const row = this.db.conn
-      .prepare("SELECT run_finished_at FROM source_runs WHERE status = 'success' ORDER BY run_finished_at DESC LIMIT 1")
+      .prepare(
+        "SELECT run_finished_at FROM source_runs WHERE status = 'success' ORDER BY run_finished_at DESC LIMIT 1"
+      )
       .get() as { run_finished_at: string | null } | undefined;
     return row?.run_finished_at ?? null;
   }
 
   failedSendsSince(sinceIso: string): number {
     const row = this.db.conn
-      .prepare("SELECT COUNT(*) AS c FROM send_events WHERE status = 'failed' AND attempted_at >= ?")
+      .prepare(
+        "SELECT COUNT(*) AS c FROM send_events WHERE status = 'failed' AND attempted_at >= ?"
+      )
       .get(sinceIso) as { c: number };
     return row.c;
   }

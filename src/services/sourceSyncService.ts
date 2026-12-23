@@ -33,14 +33,22 @@ export class SourceSyncService {
         const fetched = await this.adapter.fetchRaw(source);
         const rawHash = sha256(fetched.text);
         const themes = JSON.parse(source.allowed_themes_json) as string[];
-        const candidates = this.extractor.extract(fetched.text, source.author, themes);
+        const candidates = this.extractor.extract(
+          fetched.text,
+          source.author,
+          themes
+        );
 
         for (const candidate of candidates) {
           const curated = this.curator.curate(candidate);
           const existing = this.repos.findQuoteByHash(curated.hash);
           if (existing) {
             if (existing.id !== undefined) {
-              this.repos.upsertQuoteAlias(existing.id, candidate.text, curated.hash);
+              this.repos.upsertQuoteAlias(
+                existing.id,
+                candidate.text,
+                curated.hash
+              );
             }
             continue;
           }
@@ -58,12 +66,23 @@ export class SourceSyncService {
           });
         }
 
-        this.repos.completeSourceRun(runId, 'success', `processed_candidates=${candidates.length}`);
-        this.logger.info({ source: source.name, count: candidates.length }, 'source_sync_success');
+        this.repos.completeSourceRun(
+          runId,
+          'success',
+          `processed_candidates=${candidates.length}`,
+          rawHash
+        );
+        this.logger.info(
+          { source: source.name, count: candidates.length },
+          'source_sync_success'
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.repos.completeSourceRun(runId, 'failed', message);
-        this.logger.warn({ source: source.name, error: message }, 'source_sync_failed');
+        this.logger.warn(
+          { source: source.name, error: message },
+          'source_sync_failed'
+        );
       }
     }
   }

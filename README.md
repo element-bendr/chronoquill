@@ -1,91 +1,95 @@
 # ChronoQuill
 
-ChronoQuill is a local-first deterministic quote ingestion and WhatsApp publishing service built with Node.js, TypeScript, and SQLite.
+Sends one approved quote per day to each WhatsApp chat you choose, and never the same day twice. It runs on your own computer, with no cloud service and no AI in the sending path.
 
-## What it does
-- Ingests quote content from approved sources (direct HTTP or local files; browser fallback via adapter).
-- Curates and stores quotes with deterministic validation.
-- Enforces anti-repeat cooldowns and global same-day duplicate controls.
-- Sends exactly one quote per route/day (DB-enforced for success events).
-- Performs startup boot catch-up for missed sends.
-- Exposes CLI commands for bootstrap, sync, curation, send, dry-run, reindex, and db checks.
-- Captures inbound WhatsApp replies (group and direct) while connected for operational visibility.
+## How it avoids double posts
 
-## Setup
+A schedule is easy. The hard part is a crash, a dropped connection or two copies running at once. So each send works like this:
+
+1. **Claim the day** in the database, before anything goes out. Only one process can hold a claim.
+2. **Send** the message.
+3. **Record** the result.
+
+| What happened | What ChronoQuill does |
+| --- | --- |
+| The message went out | Marks the day as sent |
+| It certainly did not go out, for example because WhatsApp was offline | Gives the claim back and tries again in 15 minutes |
+| Nobody can know, for example because the computer died mid-send | Never repeats it, reports it, and asks you to check the chat |
+
+`tests/sendOnce.test.ts` checks this by killing a real process in the middle of a send.
+
+```mermaid
+flowchart LR
+  A[Quote sources] --> B[Rules and review queue]
+  B --> C[(SQLite)]
+  C --> D[Claim the day]
+  D --> E[WhatsApp]
+  E --> F[Record the result]
+  F --> C
+```
+
+## Other features
+
+- Catches up after downtime: if the computer was off at the scheduled time, it sends when it starts
+- Quiet hours, a cooldown per quote and chat, and no quote used in two chats on the same day
+- Reconnects by itself when the connection drops
+- Review queue, dry run, database check, backup and restore, CSV export, and a log of replies
+
+## Set up
+
+You need Node.js 22 or newer.
+
 ```bash
-npm install
+npm ci
 cp .env.example .env
-npm run dev -- bootstrap
+npm run build
+npm start -- bootstrap     # creates the database and sample data
+npm start -- db-check
 ```
 
-## CLI
-```bash
-npm run dev -- bootstrap
-npm run dev -- sync-sources
-npm run dev -- curate-quotes
-npm run dev -- send-now
-npm run dev -- dry-run
-npm run dev -- reindex
-npm run dev -- db-check
-npm run dev -- review-list -- --limit 50
-npm run dev -- review-approve <quoteId> -- --reason "clear attribution"
-npm run dev -- review-reject <quoteId> -- --reason "fragmented quote"
-npm run dev -- export-send-history -- --out ./exports/send-history.csv --limit 2000
-npm run dev -- export-review-queue -- --out ./exports/review-queue.csv --limit 1000
-npm run dev -- backup-db -- --out ./backups/manual-backup.db
-npm run dev -- restore-db ./backups/manual-backup.db -- --yes
-npm run dev -- inbound-list -- --limit 50
-npm run dev -- run-service
-```
+Quotes come from `seeds/initial-seed.json`. Pages that need JavaScript are read with your installed Google Chrome; set `BROWSER_WORKER_ADAPTER=noop` if you do not want that.
 
-## Optional Offline Advisory Curation
-- Keep daily send path deterministic and LLM-free.
-- To enable offline advisory curation during `curate-quotes`, set:
-  - `LLM_CURATION_ENABLED=true`
-  - `LLM_PROVIDER_NAME=heuristic`
+### Connect WhatsApp
 
-## WhatsApp Connection (Production Transport)
-- Transport uses Baileys with persistent auth files in `BAILEYS_AUTH_DIR`.
-- First connection requires QR scan:
-  1. run `npm run dev -- send-now` or `npm run dev -- run-service`
-  2. scan QR from terminal with WhatsApp Linked Devices
-  3. session is persisted; future runs reconnect without rescanning unless logged out
-- Route targets:
-  - `target_type=user`: set `target_ref` to phone digits with country code (or full `@s.whatsapp.net` JID)
-  - `target_type=group`: set `target_ref` to group JID (`...@g.us`) or exact group subject name
-- Inbound replies are captured while the service is connected (recommended via `run-service`).
-- Inspect recent inbound traffic:
-```bash
-npm run dev -- inbound-list -- --limit 50
-npm run dev -- inbound-list -- --chat 15550100123-1700000000@g.us --limit 50
-```
+1. Set `target_ref` for your route. For a person, use the phone number with country code, digits only. For a group, use its exact name or its `...@g.us` id.
+2. Run `npm start -- dry-run` and scan the QR code under WhatsApp, Linked devices. A dry run sends nothing.
+3. Run `npm start -- send-now` to send for real.
 
-## Browser Ingestion Worker (Vercel Agent Browser)
-- Browser worker uses `agent-browser` (`vercel-labs/agent-browser`) through the `BrowserWorker` adapter.
-- Set in `.env`:
-  - `BROWSER_WORKER_ADAPTER=agent-browser`
-  - optional `AGENT_BROWSER_PROVIDER` (blank for local; set provider name for cloud-backed sessions)
-- One-time browser install:
-```bash
-npx agent-browser install
-```
-- Linux dependency install if needed:
-```bash
-npx agent-browser install --with-deps
-```
+ChronoQuill uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial WhatsApp library. WhatsApp may restrict accounts that use one, so use a number you can afford to lose.
 
-## Systemd user service
-Copy `systemd/chronoquill.service` to:
-- `~/.config/systemd/user/chronoquill.service`
+### Run it as a service (Linux)
 
-Then:
+Edit `WorkingDirectory` in `systemd/chronoquill.service`, copy it to `~/.config/systemd/user/`, then:
+
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now chronoquill.service
 ```
 
-## Tests
+## Commands
+
+Run each as `npm start -- <command>`.
+
+| Command | What it does |
+| --- | --- |
+| `run-service` | Runs the scheduler until stopped |
+| `send-now`, `dry-run` | Sends today's quotes, or shows what would be sent |
+| `sync-sources`, `curate-quotes` | Collects quotes and applies the rules |
+| `review-list`, `review-approve <id>`, `review-reject <id>` | Works through the review queue |
+| `unconfirmed-list` | Lists sends whose result is unknown |
+| `unconfirmed-resolve <route> <day> --sent` or `--not-sent` | Settles one after you check the chat |
+| `inbound-list` | Shows recent replies |
+| `backup-db`, `restore-db <file> --yes`, `db-check`, `reindex` | Looks after the database; see the [recovery runbook](docs/recovery-runbook.md) |
+| `export-send-history`, `export-review-queue` | Writes CSV files |
+
+## Check a change
+
 ```bash
-npm test
+npm run typecheck && npm run build && npm run lint && npm test
 ```
-# chronoquill
+
+The same checks, plus a scan for known vulnerabilities, run on every pull request.
+
+## Status
+
+Built and tested. The tests use a stand-in for WhatsApp, so they do not prove delivery on a real account.
