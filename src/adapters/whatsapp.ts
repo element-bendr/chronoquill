@@ -2,7 +2,8 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   jidNormalizedUser,
-  useMultiFileAuthState, proto,
+  useMultiFileAuthState,
+  proto,
   type WASocket
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
@@ -10,13 +11,20 @@ import qrcode from 'qrcode-terminal';
 import QRCode from 'qrcode';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve as pathResolve } from 'node:path';
+import type { AppLogger } from '../logging/logger';
 import type { TargetType } from '../types/domain';
+
+/** The message certainly was not sent, so sending it again cannot create a duplicate. */
+export class NotSentError extends Error {
+  public override readonly name = 'NotSentError';
+}
 
 export interface WhatsAppTransport {
   connect(): Promise<void>;
   isHealthy(): Promise<boolean>;
   resolveTarget(type: TargetType, ref: string): Promise<string>;
-  sendText(targetId: string, text: string): Promise<void>;
+  /** Throws NotSentError only when the message certainly never left this machine. */
+  sendText(targetId: string, text: string, messageId: string): Promise<void>;
   disconnect(): Promise<void>;
   setIncomingMessageHandler?(handler: IncomingMessageHandler): void;
 }
@@ -33,7 +41,9 @@ export interface IncomingMessagePayload {
   receivedAt: string;
 }
 
-export type IncomingMessageHandler = (message: IncomingMessagePayload) => void | Promise<void>;
+export type IncomingMessageHandler = (
+  message: IncomingMessagePayload
+) => void | Promise<void>;
 
 interface ExtractedText {
   text: string;
@@ -45,7 +55,25 @@ export interface BaileysTransportOptions {
   printQR: boolean;
   qrImagePath: string;
   browserName: string;
+  logger: Pick<AppLogger, 'info' | 'warn' | 'error'>;
+  /** First wait before reconnecting. Doubles up to a minute. */
+  reconnectBaseMs?: number;
 }
+
+const CONNECT_ATTEMPTS = 5;
+const RECONNECT_MAX_MS = 60_000;
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((done) => setTimeout(done, ms));
+
+const LOGGED_OUT = 'whatsapp_logged_out_relink_required';
+
+const closeReason = (error: unknown): string => {
+  const statusCode = error instanceof Boom ? error.output.statusCode : 500;
+  return statusCode === DisconnectReason.loggedOut
+    ? LOGGED_OUT
+    : `whatsapp_connection_closed:${statusCode}`;
+};
 
 export class BaileysWhatsAppTransport implements WhatsAppTransport {
   private socket: WASocket | null = null;
@@ -60,18 +88,13 @@ export class BaileysWhatsAppTransport implements WhatsAppTransport {
     if (this.connected) {
       return;
     }
-    if (this.connectingPromise) {
-      return this.connectingPromise;
-    }
-
     this.shouldReconnect = true;
-    this.connectingPromise = this.initializeConnection();
-
-    try {
-      await this.connectingPromise;
-    } finally {
+    this.connectingPromise ??= this.connectWithRetries(
+      CONNECT_ATTEMPTS
+    ).finally(() => {
       this.connectingPromise = null;
-    }
+    });
+    return this.connectingPromise;
   }
 
   async isHealthy(): Promise<boolean> {
@@ -112,9 +135,24 @@ export class BaileysWhatsAppTransport implements WhatsAppTransport {
     throw new Error(`group_target_not_found:${ref}`);
   }
 
-  async sendText(targetId: string, text: string): Promise<void> {
+  async sendText(
+    targetId: string,
+    text: string,
+    messageId: string
+  ): Promise<void> {
     const socket = this.requireSocket();
-    await socket.sendMessage(targetId, { text });
+    try {
+      await socket.sendMessage(targetId, { text }, { messageId });
+    } catch (error) {
+      // Baileys raises this before it writes to the connection. Any other error may come after.
+      if (
+        error instanceof Boom &&
+        error.output.statusCode === DisconnectReason.connectionClosed
+      ) {
+        throw new NotSentError(error.message);
+      }
+      throw error;
+    }
   }
 
   async disconnect(): Promise<void> {
@@ -137,17 +175,49 @@ export class BaileysWhatsAppTransport implements WhatsAppTransport {
     this.incomingMessageHandler = handler;
   }
 
-  private async initializeConnection(): Promise<void> {
-    const { state, saveCreds } = await useMultiFileAuthState(this.options.authDir);
+  /** WhatsApp closes the first connection right after a QR scan, so one failed attempt is normal. */
+  private async connectWithRetries(maxAttempts: number): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.openSocket();
+        this.options.logger.info({ attempt }, 'whatsapp_connected');
+        return;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        if (
+          reason === LOGGED_OUT ||
+          !this.shouldReconnect ||
+          attempt >= maxAttempts
+        ) {
+          throw error;
+        }
+        const delayMs = Math.min(
+          RECONNECT_MAX_MS,
+          (this.options.reconnectBaseMs ?? 2000) * 2 ** (attempt - 1)
+        );
+        this.options.logger.warn(
+          { attempt, delayMs, reason },
+          'whatsapp_connect_retry'
+        );
+        await sleep(delayMs);
+        if (!this.shouldReconnect) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  private async openSocket(): Promise<void> {
+    const { state, saveCreds } = await useMultiFileAuthState(
+      this.options.authDir
+    );
     const { version } = await fetchLatestBaileysVersion();
 
     const socket = makeWASocket({
       auth: state,
       version,
-      printQRInTerminal: false,
       browser: [this.options.browserName, 'Chrome', '1.0.0']
     });
-
     this.socket = socket;
 
     socket.ev.on('creds.update', saveCreds);
@@ -155,69 +225,82 @@ export class BaileysWhatsAppTransport implements WhatsAppTransport {
       void this.handleMessagesUpsert(update.messages ?? []);
     });
 
-    await new Promise<void>((promiseResolve, reject) => {
-      const onUpdate = (update: {
-        connection?: string;
-        qr?: string;
-        lastDisconnect?: { error?: unknown };
-      }): void => {
-        if (update.qr && this.options.printQR) {
-          qrcode.generate(update.qr, { small: true });
-        }
-        if (update.qr) {
-          const out = pathResolve(process.cwd(), this.options.qrImagePath);
-          mkdirSync(dirname(out), { recursive: true });
-          void QRCode.toFile(out, update.qr, { margin: 1, width: 512 }).then(() => {
-            console.log(`WHATSAPP_QR_IMAGE ${out}`);
-          });
-        }
-
-        if (update.connection === 'open') {
-          this.connected = true;
-          socket.ev.off('connection.update', onUpdate);
-          promiseResolve();
+    await new Promise<void>((opened, failed) => {
+      let wasOpen = false;
+      // Stays attached for the life of the socket: a drop hours later must be noticed too.
+      socket.ev.on('connection.update', (update) => {
+        if (this.socket !== socket) {
           return;
         }
-
+        if (update.qr) {
+          this.showQr(update.qr);
+        }
+        if (update.connection === 'open') {
+          wasOpen = true;
+          this.connected = true;
+          opened();
+        }
         if (update.connection === 'close') {
           this.connected = false;
-
-          const disconnectError = update.lastDisconnect?.error;
-          const statusCode =
-            disconnectError instanceof Boom
-              ? disconnectError.output.statusCode
-              : new Boom(disconnectError instanceof Error ? disconnectError : undefined).output.statusCode;
-          const loggedOut = statusCode === DisconnectReason.loggedOut;
-
-          socket.ev.off('connection.update', onUpdate);
-
-          if (loggedOut) {
-            reject(new Error('whatsapp_logged_out_relink_required'));
-            return;
+          this.socket = null;
+          const reason = closeReason(update.lastDisconnect?.error);
+          failed(new Error(reason));
+          if (wasOpen) {
+            this.handleDrop(reason);
           }
-
-          if (this.shouldReconnect) {
-            setTimeout(() => {
-              void this.connect();
-            }, 2000);
-          }
-
-          reject(new Error(`whatsapp_connection_closed:${statusCode}`));
         }
-      };
-
-      socket.ev.on('connection.update', onUpdate);
+      });
     });
+  }
+
+  private handleDrop(reason: string): void {
+    if (reason === LOGGED_OUT) {
+      this.options.logger.error({ reason }, 'whatsapp_logged_out');
+      return;
+    }
+    if (!this.shouldReconnect) {
+      return;
+    }
+    this.options.logger.warn({ reason }, 'whatsapp_connection_dropped');
+    this.connectingPromise ??= this.connectWithRetries(
+      Number.POSITIVE_INFINITY
+    ).finally(() => {
+      this.connectingPromise = null;
+    });
+    this.connectingPromise.catch((error: unknown) => {
+      this.options.logger.error(
+        { error: error instanceof Error ? error.message : String(error) },
+        'whatsapp_reconnect_stopped'
+      );
+    });
+  }
+
+  private showQr(qr: string): void {
+    if (this.options.printQR) {
+      qrcode.generate(qr, { small: true });
+    }
+    const out = pathResolve(process.cwd(), this.options.qrImagePath);
+    mkdirSync(dirname(out), { recursive: true });
+    QRCode.toFile(out, qr, { margin: 1, width: 512 }).then(
+      () => console.log(`WHATSAPP_QR_IMAGE ${out}`),
+      (error: unknown) =>
+        this.options.logger.warn(
+          { error: String(error) },
+          'whatsapp_qr_image_failed'
+        )
+    );
   }
 
   private requireSocket(): WASocket {
     if (!this.socket || !this.connected) {
-      throw new Error('whatsapp_transport_not_connected');
+      throw new NotSentError('whatsapp_transport_not_connected');
     }
     return this.socket;
   }
 
-  private async handleMessagesUpsert(messages: proto.IWebMessageInfo[]): Promise<void> {
+  private async handleMessagesUpsert(
+    messages: proto.IWebMessageInfo[]
+  ): Promise<void> {
     if (!this.incomingMessageHandler) {
       return;
     }
@@ -259,7 +342,9 @@ export class BaileysWhatsAppTransport implements WhatsAppTransport {
     }
   }
 
-  private extractText(message: proto.IMessage | undefined): ExtractedText | null {
+  private extractText(
+    message: proto.IMessage | undefined
+  ): ExtractedText | null {
     if (!message) {
       return null;
     }
@@ -268,16 +353,28 @@ export class BaileysWhatsAppTransport implements WhatsAppTransport {
       return { text: message.conversation, messageType: 'conversation' };
     }
     if (message.extendedTextMessage?.text) {
-      return { text: message.extendedTextMessage.text, messageType: 'extendedTextMessage' };
+      return {
+        text: message.extendedTextMessage.text,
+        messageType: 'extendedTextMessage'
+      };
     }
     if (message.imageMessage?.caption) {
-      return { text: message.imageMessage.caption, messageType: 'imageMessage' };
+      return {
+        text: message.imageMessage.caption,
+        messageType: 'imageMessage'
+      };
     }
     if (message.videoMessage?.caption) {
-      return { text: message.videoMessage.caption, messageType: 'videoMessage' };
+      return {
+        text: message.videoMessage.caption,
+        messageType: 'videoMessage'
+      };
     }
     if (message.documentMessage?.caption) {
-      return { text: message.documentMessage.caption, messageType: 'documentMessage' };
+      return {
+        text: message.documentMessage.caption,
+        messageType: 'documentMessage'
+      };
     }
     if (message.ephemeralMessage?.message) {
       const nested = this.extractText(message.ephemeralMessage.message);

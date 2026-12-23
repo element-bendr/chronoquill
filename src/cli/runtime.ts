@@ -4,7 +4,7 @@ import { Repositories } from '../db/repositories';
 import { buildLogger } from '../logging/logger';
 import { BaileysWhatsAppTransport } from '../adapters/whatsapp';
 import { NoopBrowserWorker } from '../browser/worker';
-import { AgentBrowserWorker } from '../browser/agentBrowserWorker';
+import { PlaywrightWorker } from '../browser/playwrightWorker';
 import { DefaultQuoteSourceAdapter } from '../adapters/sourceAdapter';
 import { QuoteExtractor } from '../ingestion/extractor';
 import { DeduplicationService } from '../services/deduplicationService';
@@ -40,30 +40,53 @@ export const createRuntime = () => {
     authDir: config.BAILEYS_AUTH_DIR,
     printQR: config.BAILEYS_PRINT_QR,
     qrImagePath: config.BAILEYS_QR_IMAGE_PATH,
-    browserName: config.BAILEYS_BROWSER_NAME
+    browserName: config.BAILEYS_BROWSER_NAME,
+    logger
   });
   const browserWorker =
-    config.BROWSER_WORKER_ADAPTER === 'agent-browser'
-      ? new AgentBrowserWorker({
-          provider: config.AGENT_BROWSER_PROVIDER,
-          headless: config.AGENT_BROWSER_HEADLESS,
-          navigationTimeoutMs: config.AGENT_BROWSER_NAV_TIMEOUT_MS
+    config.BROWSER_WORKER_ADAPTER === 'playwright'
+      ? new PlaywrightWorker({
+          headless: config.BROWSER_HEADLESS,
+          navigationTimeoutMs: config.BROWSER_NAV_TIMEOUT_MS
         })
       : new NoopBrowserWorker();
   const sourceAdapter = new DefaultQuoteSourceAdapter(browserWorker);
   const extractor = new QuoteExtractor();
   const dedup = new DeduplicationService();
   const curator = new QuoteCuratorService(dedup);
-  const sourceSync = new SourceSyncService(logger, repos, sourceAdapter, extractor, curator);
+  const sourceSync = new SourceSyncService(
+    logger,
+    repos,
+    sourceAdapter,
+    extractor,
+    curator
+  );
   const llmCurator: LLMCuratorAgent =
     config.LLM_CURATION_ENABLED && config.LLM_PROVIDER_NAME === 'heuristic'
       ? new HeuristicLLMCuratorAgent()
       : new NoopLLMCuratorAgent();
-  const curation = new CurationService(repos, curator, logger, config, llmCurator);
+  const curation = new CurationService(
+    repos,
+    curator,
+    logger,
+    config,
+    llmCurator
+  );
   const planner = new RoutePlannerService(repos, config);
-  const publisher = new WhatsAppPublisherService(transport, repos, planner, logger, config);
+  const publisher = new WhatsAppPublisherService(
+    transport,
+    repos,
+    planner,
+    logger,
+    config
+  );
   const scheduler = new SchedulerService(repos, publisher, logger);
-  const bootSupervisor = new BootSupervisorService(repos, publisher, logger, config);
+  const bootSupervisor = new BootSupervisorService(
+    repos,
+    publisher,
+    logger,
+    config
+  );
   const health = new HealthMonitorService(repos, transport, logger, config);
   const bootstrap = new BootstrapService(db);
   const reindex = new ReindexService(repos);

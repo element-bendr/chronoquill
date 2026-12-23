@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import type { Repositories, SendEventExportRow } from '../db/repositories';
+import type { Repositories } from '../db/repositories';
 
 const escapeCsv = (value: unknown): string => {
   if (value === null || value === undefined) {
@@ -13,7 +13,10 @@ const escapeCsv = (value: unknown): string => {
   return text;
 };
 
-const toCsv = (headers: string[], rows: Array<Record<string, unknown>>): string => {
+const toCsv = (
+  headers: string[],
+  rows: Array<Record<string, unknown>>
+): string => {
   const out: string[] = [];
   out.push(headers.join(','));
   for (const row of rows) {
@@ -26,7 +29,10 @@ const toCsv = (headers: string[], rows: Array<Record<string, unknown>>): string 
 export class CsvExportService {
   public constructor(private readonly repos: Repositories) {}
 
-  exportSendHistory(filePath: string, limit = 1000): { path: string; count: number } {
+  exportSendHistory(
+    filePath: string,
+    limit = 1000
+  ): { path: string; count: number } {
     const rows = this.repos.exportSendEventsCsvRows(limit);
     const headers = [
       'id',
@@ -44,14 +50,20 @@ export class CsvExportService {
       'error_message',
       'was_catchup'
     ] as const;
-    const data = toCsv(headers as unknown as string[], rows as unknown as Array<Record<string, unknown>>);
+    const data = toCsv(
+      headers as unknown as string[],
+      rows as unknown as Array<Record<string, unknown>>
+    );
     const abs = resolve(process.cwd(), filePath);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, data, 'utf8');
     return { path: abs, count: rows.length };
   }
 
-  exportReviewQueue(filePath: string, limit = 1000): { path: string; count: number } {
+  exportReviewQueue(
+    filePath: string,
+    limit = 1000
+  ): { path: string; count: number } {
     const rows = this.repos.listReviewQueue(limit).map((q) => ({
       id: q.id,
       source_id: q.source_id,

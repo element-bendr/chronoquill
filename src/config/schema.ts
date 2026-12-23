@@ -19,7 +19,9 @@ const envBool = (defaultValue: boolean) =>
 
 export const envSchema = z.object({
   APP_NAME: z.string().default('ChronoQuill'),
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  NODE_ENV: z
+    .enum(['development', 'test', 'production'])
+    .default('development'),
   TIMEZONE: z.string().min(1).default('UTC'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   DATABASE_PATH: z.string().min(1).default('./data/chronoquill.db'),
@@ -28,10 +30,13 @@ export const envSchema = z.object({
   BAILEYS_PRINT_QR: envBool(true),
   BAILEYS_QR_IMAGE_PATH: z.string().min(1).default('./data/whatsapp-qr.png'),
   BAILEYS_BROWSER_NAME: z.string().min(1).default('ChronoQuill'),
-  BROWSER_WORKER_ADAPTER: z.enum(['noop', 'agent-browser']).default('agent-browser'),
-  AGENT_BROWSER_PROVIDER: z.string().default(''),
-  AGENT_BROWSER_HEADLESS: envBool(true),
-  AGENT_BROWSER_NAV_TIMEOUT_MS: z.coerce.number().int().positive().default(45000),
+  // 'agent-browser' is the old name; existing .env files keep working.
+  BROWSER_WORKER_ADAPTER: z.preprocess(
+    (value) => (value === 'agent-browser' ? 'playwright' : value),
+    z.enum(['noop', 'playwright']).default('playwright')
+  ),
+  BROWSER_HEADLESS: envBool(true),
+  BROWSER_NAV_TIMEOUT_MS: z.coerce.number().int().positive().default(45000),
   LLM_CURATION_ENABLED: envBool(false),
   LLM_PROVIDER_NAME: z.enum(['none', 'heuristic']).default('none'),
   SOURCE_SYNC_ENABLED: envBool(true),

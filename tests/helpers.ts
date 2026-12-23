@@ -17,9 +17,8 @@ export const makeTestConfig = (databasePath: string): AppConfig => ({
   BAILEYS_QR_IMAGE_PATH: './tmp/wa-test-qr.png',
   BAILEYS_BROWSER_NAME: 'ChronoQuillTest',
   BROWSER_WORKER_ADAPTER: 'noop',
-  AGENT_BROWSER_PROVIDER: '',
-  AGENT_BROWSER_HEADLESS: true,
-  AGENT_BROWSER_NAV_TIMEOUT_MS: 45000,
+  BROWSER_HEADLESS: true,
+  BROWSER_NAV_TIMEOUT_MS: 45000,
   LLM_CURATION_ENABLED: false,
   LLM_PROVIDER_NAME: 'none',
   SOURCE_SYNC_ENABLED: true,
@@ -43,3 +42,33 @@ export const makeTestDb = (): { db: Db; repos: Repositories } => {
 };
 
 export const nowIso = (): string => new Date().toISOString();
+
+/** One enabled route, r1, that may send at any time, and two approved quotes. */
+export const seedRouteWithQuotes = (db: Db, repos: Repositories): void => {
+  const t = nowIso();
+  db.conn
+    .prepare(
+      `INSERT INTO sources(id,name,author,source_type,url_or_path,fetch_mode,created_at,updated_at)
+       VALUES('s1','s1','Author','manual','x','direct',?,?)`
+    )
+    .run(t, t);
+  for (const n of [1, 2]) {
+    repos.insertQuote({
+      sourceId: 's1',
+      author: 'Author',
+      text: `Quote ${n}`,
+      normalizedText: `quote ${n}`,
+      quoteHash: `hash-${n}`,
+      confidence: 1,
+      state: 'approved',
+      themes: [],
+      tone: 'neutral'
+    });
+  }
+  db.conn
+    .prepare(
+      `INSERT INTO routes(id,name,schedule_cron,timezone,target_type,target_ref,cooldown_days,created_at,updated_at)
+       VALUES('r1','r1','0 0 * * *','UTC','user','15550100123',45,?,?)`
+    )
+    .run(t, t);
+};

@@ -17,7 +17,9 @@ describe('InboundMessageService', () => {
     const { db, repos } = makeTestDb();
     cleanup.push(() => db.close());
 
-    const logger = buildLogger(makeTestConfig('/tmp/chronoquill-inbound-test.db'));
+    const logger = buildLogger(
+      makeTestConfig('/tmp/chronoquill-inbound-test.db')
+    );
     const service = new InboundMessageService(repos, logger);
 
     service.record({
@@ -50,7 +52,9 @@ describe('InboundMessageService', () => {
     expect(rows[0]?.text).toBe('Punters reply one');
 
     const eventCount = db.conn
-      .prepare("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'inbound_message_received'")
+      .prepare(
+        "SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'inbound_message_received'"
+      )
       .get() as { c: number };
     expect(eventCount.c).toBe(1);
   });
