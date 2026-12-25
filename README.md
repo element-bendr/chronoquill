@@ -92,4 +92,4 @@ The same checks, plus a scan for known vulnerabilities, run on every pull reques
 
 ## Status
 
-Built and tested. The tests use a stand-in for WhatsApp, so they do not prove delivery on a real account.
+Built and tested. The automated tests use a stand-in for WhatsApp. On 25 December 2026, one message was also sent through a real WhatsApp account and arrived exactly once.
